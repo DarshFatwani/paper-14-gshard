@@ -1,0 +1,164 @@
+{
+  "order": 14,
+  "slug": "gshard",
+  "title": "GShard: Scaling Giant Models with Conditional Computation and Automatic Sharding",
+  "shortTitle": "GShard",
+  "authors": "Lepikhin et al.",
+  "year": 2020,
+  "arxiv": "2006.16668",
+  "module": "Mixture of Experts",
+  "difficulty": "Advanced",
+  "minutes": 80,
+  "prerequisites": [
+    "Sparse top-k routing and Transformer feed-forward blocks",
+    "Data parallelism, device meshes, and all-to-all collectives",
+    "Static tensor shapes, padding, and accelerator memory limits"
+  ],
+  "oneLine": "GShard turns top-2 Transformer MoE into a thousand-device system by combining bounded expert capacity with compiler-propagated sharding.",
+  "problem": [
+    "A huge expert pool cannot fit on one accelerator, so tokens must travel to experts distributed across a device mesh.",
+    "Uneven routing creates unpredictable buffers, expert overflow, idle devices, and expensive communication.",
+    "Hand-writing every tensor partition and collective for each model and hardware layout makes trillion-scale experimentation impractical."
+  ],
+  "intuition": [
+    "Imagine packages sent to warehouses. Every package names two preferred warehouses, but each warehouse has a fixed number of receiving slots in the current cycle.",
+    "Fixed capacity turns irregular routing into bounded, compiler-friendly buffers; overflow is the price paid for that regularity.",
+    "The programmer supplies a few layout hints, and the compiler acts as a logistics planner that propagates partitions and inserts data movement."
+  ],
+  "visual": {
+    "title": "Tokens across an expert-parallel mesh",
+    "caption": "Routing is a round trip: local groups become expert-capacity buffers, cross the mesh, run experts, and return.",
+    "steps": [
+      "Split local tokens into groups, compute probabilities, and record first and second expert choices.",
+      "Place admitted assignments into bounded [expert, capacity] slots; overflow assignments follow the layer's drop policy.",
+      "All-to-all sends each slot to the device that owns its expert; experts process their local batches in parallel.",
+      "A reverse all-to-all restores token order, gate weights combine outputs, and the compiler maintains compatible sharding."
+    ]
+  },
+  "math": [
+    {
+      "name": "Expert capacity",
+      "formula": "C = ceil(capacityFactor · topK · T / E)",
+      "plainEnglish": "Capacity reserves a bounded number of token slots per expert for a group. More headroom lowers overflow but increases memory, padding, and communication.",
+      "variables": [
+        "T: tokens in a routing group",
+        "E: number of experts",
+        "topK: requested expert choices per token",
+        "capacityFactor: extra routing headroom"
+      ]
+    },
+    {
+      "name": "GShard balance loss",
+      "formula": "L_aux = E · Σ_e mean_x[p_e(x)] · mean_x[1(token assigned to e)]",
+      "plainEnglish": "The loss is large when both soft router belief and hard traffic concentrate on the same experts, so gradients push probability toward underused experts.",
+      "variables": [
+        "p_e(x): softmax probability for expert e",
+        "1(assigned): hard assignment indicator",
+        "E: expert count"
+      ]
+    },
+    {
+      "name": "Top-2 mixture",
+      "formula": "y(x) = Σ_{e in admitted top-2(x)} p_e(x) E_e(x)",
+      "plainEnglish": "A token can receive two expert transformations, but an assignment contributes only if the routing policy admits it within capacity.",
+      "variables": [
+        "E_e: expert e's feed-forward network",
+        "p_e: combine weight",
+        "admitted top-2: choices that survive routing and capacity"
+      ]
+    }
+  ],
+  "workedExample": {
+    "title": "Eight tokens, four experts, top-2",
+    "setup": "A routing group has 8 tokens and 4 experts. Using a basic top-2 allocation gives 4 slots per expert.",
+    "steps": [
+      "First-choice counts are [5, 1, 1, 1], so expert 1 receives one more request than its four slots allow.",
+      "The router admits four expert-1 assignments and marks one as overflow; second choices are considered under remaining capacity and policy rules.",
+      "Accepted tokens and gate weights are packed into fixed expert-capacity buffers and exchanged across devices.",
+      "If mean probabilities and assignment fractions both favor expert 1, their high product increases the auxiliary balance loss."
+    ],
+    "answer": "Capacity makes the distributed shapes predictable, but one first-choice assignment overflows. Better balance reduces both the penalty and the chance of wasted routes."
+  },
+  "implementation": [
+    "Choose routing-group size and capacity factor together; global balance can hide a severely overloaded local group.",
+    "Log first-choice and second-choice overflow separately and specify token priority, because admission order changes which examples lose expert computation.",
+    "Fuse permutation and buffer preparation where possible, and measure the two all-to-all exchanges alongside expert kernels.",
+    "Test compiler sharding annotations on realistic shapes; a legal partition can still introduce a costly collective or memory imbalance."
+  ],
+  "readingGuide": {
+    "before": [
+      "Draw top-2 MoE on one device, then mark which tensors must cross devices when experts are sharded.",
+      "Review all-to-all and the difference between data parallelism and expert parallelism."
+    ],
+    "while": [
+      "Trace first-choice admission, second-choice admission, capacity, and overflow in the exact algorithmic order.",
+      "Separate the model contribution from the compiler contribution: routing math and automatic sharding solve different problems.",
+      "Connect every scale claim to communication, utilization, and translation quality rather than parameter count alone."
+    ],
+    "after": [
+      "Explain why capacity is both a systems constraint and a modeling tradeoff.",
+      "Sketch the forward and reverse all-to-all path without looking at the paper."
+    ]
+  },
+  "memoryHooks": [
+    "GShard is two papers in one: top-2 Transformer MoE plus automatic sharding.",
+    "Capacity regularizes tensor shapes, not just expert popularity.",
+    "Expert parallelism is dominated by all-to-all movement, not ordinary batch replication.",
+    "Balanced globally does not guarantee balanced inside every local routing group."
+  ],
+  "interview": [
+    {
+      "question": "Why does GShard impose expert capacity?",
+      "answer": "It bounds tokens per expert within a group, creating regular tensor shapes and bounded memory and compute. The tradeoff is that assignments can overflow when routing is skewed."
+    },
+    {
+      "question": "What does the GShard auxiliary loss encourage?",
+      "answer": "It discourages an expert from having both high average router probability and high assignment frequency, nudging probability and traffic toward more uniform expert use."
+    },
+    {
+      "question": "What is the compiler contribution?",
+      "answer": "Developers annotate a few tensors as split or replicated; compiler analysis propagates compatible layouts through the graph and inserts required communication instead of requiring a fully hand-written distributed program."
+    }
+  ],
+  "pitfalls": [
+    "Assuming every second-choice assignment runs; capacity and routing policy can reject it.",
+    "Treating capacity factor as a harmless quality knob when it changes buffers, padding, and network traffic.",
+    "Confusing expert parallelism, where tokens move to model partitions, with data parallelism, where model replicas process different data.",
+    "Attributing the result only to MoE and overlooking automatic sharding as a core contribution."
+  ],
+  "quiz": [
+    {
+      "question": "What collective usually sends routed tokens to expert-owning devices?",
+      "choices": [
+        "All-to-all",
+        "All-reduce",
+        "Broadcast",
+        "Gather to one device"
+      ],
+      "correct": 0,
+      "explanation": "Every device may send a different token block to every expert device, which is an all-to-all pattern."
+    },
+    {
+      "question": "Increasing capacity factor usually does what?",
+      "choices": [
+        "Reduces overflow but enlarges buffers",
+        "Removes the router",
+        "Reduces total expert count",
+        "Guarantees faster training"
+      ],
+      "correct": 0,
+      "explanation": "Extra slots accept more skewed traffic, but they cost memory, padding, and potentially communication or compute."
+    },
+    {
+      "question": "Why can good global balance still be insufficient?",
+      "choices": [
+        "A local token group can remain highly skewed",
+        "Experts never share devices",
+        "Softmax cannot be distributed",
+        "Top-2 always chooses identical experts"
+      ],
+      "correct": 0,
+      "explanation": "Routing and capacity are applied to groups, so overload can happen locally even when the full batch looks uniform."
+    }
+  ]
+}

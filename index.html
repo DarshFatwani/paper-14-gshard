@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en" data-theme="moe">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A beginner-first, end-to-end visual guide to GShard: Scaling Giant Models with Conditional Computation and Automatic Sharding.">
+  <meta property="og:title" content="GShard — Paper 14 Explained">
+  <meta property="og:description" content="Intuition, visual mechanism, math, worked example, implementation notes, interview prep, and quiz.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://darshfatwani.github.io/paper-14-gshard/">
+  <meta property="og:image" content="https://darshfatwani.github.io/paper-14-gshard/og.jpg">
+  <link rel="canonical" href="https://darshfatwani.github.io/paper-14-gshard/">
+  <title>GShard · Paper 14 Explained</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#lesson">Skip to lesson</a>
+  <div class="reading-line" aria-hidden="true"><span id="reading-progress"></span></div>
+  <header class="site-header">
+    <a class="brand" href="#top" aria-label="Paper explained home">
+      <span class="brand-mark">P/14</span>
+      <span>Paper, decoded.</span>
+    </a>
+    <nav class="desktop-nav" aria-label="Lesson sections">
+      <a href="#intuition">Intuition</a>
+      <a href="#visual">Visual</a>
+      <a href="#math">Math</a>
+      <a href="#paper">Paper guide</a>
+      <a href="#interview">Interview</a>
+    </nav>
+    <a class="header-link" href="https://arxiv.org/abs/2006.16668" target="_blank" rel="noreferrer">Original paper ↗</a>
+  </header>
+
+  <main id="lesson">
+    <section class="hero" id="top">
+      <div class="hero-copy reveal">
+        <div class="meta-row">
+          <span class="pill">Paper 14 / 27</span>
+          <span>Mixture of Experts</span>
+          <span>2020</span>
+        </div>
+        <p class="kicker">ZERO → INTUITION → MATH → IMPLEMENTATION</p>
+        <h1>GShard: Scaling Giant Models with Conditional Computation and Automatic Sharding</h1>
+        <p class="hero-summary">GShard turns top-2 Transformer MoE into a thousand-device system by combining bounded expert capacity with compiler-propagated sharding.</p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="#problem">Start the lesson</a>
+          <a class="button button-secondary" href="https://arxiv.org/pdf/2006.16668" target="_blank" rel="noreferrer">Open paper PDF ↗</a>
+        </div>
+      </div>
+      <aside class="paper-ticket reveal" aria-label="Paper overview">
+        <div class="ticket-top"><span>READING PASS</span><strong>14</strong></div>
+        <div class="ticket-center">
+          <p>GShard</p>
+          <div class="ticket-code" aria-hidden="true"><i style="height:26px"></i><i style="height:33px"></i><i style="height:12px"></i><i style="height:19px"></i><i style="height:26px"></i><i style="height:33px"></i><i style="height:12px"></i><i style="height:19px"></i><i style="height:26px"></i><i style="height:33px"></i><i style="height:12px"></i><i style="height:19px"></i><i style="height:26px"></i><i style="height:33px"></i><i style="height:12px"></i><i style="height:19px"></i><i style="height:26px"></i><i style="height:33px"></i><i style="height:12px"></i><i style="height:19px"></i><i style="height:26px"></i><i style="height:33px"></i></div>
+        </div>
+        <dl>
+          <div><dt>Authors</dt><dd>Lepikhin et al.</dd></div>
+          <div><dt>Level</dt><dd>Advanced</dd></div>
+          <div><dt>Time</dt><dd>80 min</dd></div>
+          <div><dt>arXiv</dt><dd>2006.16668</dd></div>
+        </dl>
+      </aside>
+    </section>
+
+    <section class="lesson-strip" aria-label="Lesson path">
+      <span><b>01</b>Problem</span>
+<span><b>02</b>Intuition</span>
+<span><b>03</b>Mechanism</span>
+<span><b>04</b>Math</span>
+<span><b>05</b>Example</span>
+<span><b>06</b>Build</span>
+<span><b>07</b>Read</span>
+<span><b>08</b>Recall</span>
+<span><b>09</b>Interview</span>
+<span><b>10</b>Quiz</span>
+    </section>
+
+    <section class="content-section" id="prerequisites" data-section="prerequisites">
+      
+  <div class="section-head">
+    <p class="eyebrow">Before you begin</p>
+    <h2>Three ideas to know first</h2>
+    <p class="section-lede">Do not worry if these are fuzzy. Use them as a checklist, then return after the lesson.</p>
+  </div>
+      <div class="prereq-grid"><article><span>01</span><p>Sparse top-k routing and Transformer feed-forward blocks</p></article>
+<article><span>02</span><p>Data parallelism, device meshes, and all-to-all collectives</p></article>
+<article><span>03</span><p>Static tensor shapes, padding, and accelerator memory limits</p></article></div>
+      <button class="complete-button" type="button" data-complete="prerequisites">Mark section complete</button>
+    </section>
+
+    <section class="content-section split-section" id="problem" data-section="problem">
+      <div>
+  <div class="section-head">
+    <p class="eyebrow">01 · The problem</p>
+    <h2>Why did this paper need to exist?</h2>
+    
+  </div></div>
+      <div class="big-list"><article class="reveal"><span>01</span><p>A huge expert pool cannot fit on one accelerator, so tokens must travel to experts distributed across a device mesh.</p></article>
+<article class="reveal"><span>02</span><p>Uneven routing creates unpredictable buffers, expert overflow, idle devices, and expensive communication.</p></article>
+<article class="reveal"><span>03</span><p>Hand-writing every tensor partition and collective for each model and hardware layout makes trillion-scale experimentation impractical.</p></article></div>
+      <button class="complete-button" type="button" data-complete="problem">Mark section complete</button>
+    </section>
+
+    <section class="content-section" id="intuition" data-section="intuition">
+      
+  <div class="section-head">
+    <p class="eyebrow">02 · Intuition</p>
+    <h2>Build the mental model before the equations</h2>
+    <p class="section-lede">If you can retell these ideas in your own words, the derivation will feel much lighter.</p>
+  </div>
+      <div class="intuition-grid"><article class="number-card reveal"><span>01</span><p>Imagine packages sent to warehouses. Every package names two preferred warehouses, but each warehouse has a fixed number of receiving slots in the current cycle.</p></article>
+<article class="number-card reveal"><span>02</span><p>Fixed capacity turns irregular routing into bounded, compiler-friendly buffers; overflow is the price paid for that regularity.</p></article>
+<article class="number-card reveal"><span>03</span><p>The programmer supplies a few layout hints, and the compiler acts as a logistics planner that propagates partitions and inserts data movement.</p></article></div>
+      <button class="complete-button" type="button" data-complete="intuition">Mark section complete</button>
+    </section>
+
+    <section class="content-section visual-section" id="visual" data-section="visual">
+      
+  <div class="section-head">
+    <p class="eyebrow">03 · Visual mechanism</p>
+    <h2>Tokens across an expert-parallel mesh</h2>
+    <p class="section-lede">Routing is a round trip: local groups become expert-capacity buffers, cross the mesh, run experts, and return.</p>
+  </div>
+      <div class="visual-lab reveal" data-visual>
+        <div class="pipeline" role="img" aria-label="Tokens across an expert-parallel mesh: four-stage mechanism"><div class="pipeline-node is-active" data-node="0"><span>1</span><strong>Token</strong></div><div class="pipeline-arrow" aria-hidden="true">→</div>
+<div class="pipeline-node" data-node="1"><span>2</span><strong>Router</strong></div><div class="pipeline-arrow" aria-hidden="true">→</div>
+<div class="pipeline-node" data-node="2"><span>3</span><strong>Selected experts</strong></div><div class="pipeline-arrow" aria-hidden="true">→</div>
+<div class="pipeline-node" data-node="3"><span>4</span><strong>Weighted result</strong></div></div>
+        <div class="visual-steps"><button type="button" class="visual-step is-active" data-step="0"><span>1</span>Split local tokens into groups, compute probabilities, and record first and second expert choices.</button>
+<button type="button" class="visual-step" data-step="1"><span>2</span>Place admitted assignments into bounded [expert, capacity] slots; overflow assignments follow the layer&#039;s drop policy.</button>
+<button type="button" class="visual-step" data-step="2"><span>3</span>All-to-all sends each slot to the device that owns its expert; experts process their local batches in parallel.</button>
+<button type="button" class="visual-step" data-step="3"><span>4</span>A reverse all-to-all restores token order, gate weights combine outputs, and the compiler maintains compatible sharding.</button></div>
+        <div class="visual-status" aria-live="polite"><span>Step 1</span><p>Split local tokens into groups, compute probabilities, and record first and second expert choices.</p></div>
+      </div>
+      <button class="complete-button" type="button" data-complete="visual">Mark section complete</button>
+    </section>
+
+    <section class="content-section" id="math" data-section="math">
+      
+  <div class="section-head">
+    <p class="eyebrow">04 · The math</p>
+    <h2>Decode the equations, one block at a time</h2>
+    <p class="section-lede">Read the plain-English sentence first. Then match each symbol to its job.</p>
+  </div>
+      <div class="math-stack">
+      <article class="math-card reveal">
+        <div class="math-number">M1</div>
+        <div>
+          <h3>Expert capacity</h3>
+          <div class="formula" role="math" aria-label="Expert capacity">C = ceil(capacityFactor · topK · T / E)</div>
+          <p>Capacity reserves a bounded number of token slots per expert for a group. More headroom lowers overflow but increases memory, padding, and communication.</p>
+          <details>
+            <summary>Decode every symbol</summary>
+            <ul class="symbol-list"><li>T: tokens in a routing group</li>
+<li>E: number of experts</li>
+<li>topK: requested expert choices per token</li>
+<li>capacityFactor: extra routing headroom</li></ul>
+          </details>
+        </div>
+      </article>
+
+      <article class="math-card reveal">
+        <div class="math-number">M2</div>
+        <div>
+          <h3>GShard balance loss</h3>
+          <div class="formula" role="math" aria-label="GShard balance loss">L_aux = E · Σ_e mean_x[p_e(x)] · mean_x[1(token assigned to e)]</div>
+          <p>The loss is large when both soft router belief and hard traffic concentrate on the same experts, so gradients push probability toward underused experts.</p>
+          <details>
+            <summary>Decode every symbol</summary>
+            <ul class="symbol-list"><li>p_e(x): softmax probability for expert e</li>
+<li>1(assigned): hard assignment indicator</li>
+<li>E: expert count</li></ul>
+          </details>
+        </div>
+      </article>
+
+      <article class="math-card reveal">
+        <div class="math-number">M3</div>
+        <div>
+          <h3>Top-2 mixture</h3>
+          <div class="formula" role="math" aria-label="Top-2 mixture">y(x) = Σ_{e in admitted top-2(x)} p_e(x) E_e(x)</div>
+          <p>A token can receive two expert transformations, but an assignment contributes only if the routing policy admits it within capacity.</p>
+          <details>
+            <summary>Decode every symbol</summary>
+            <ul class="symbol-list"><li>E_e: expert e&#039;s feed-forward network</li>
+<li>p_e: combine weight</li>
+<li>admitted top-2: choices that survive routing and capacity</li></ul>
+          </details>
+        </div>
+      </article></div>
+      <button class="complete-button" type="button" data-complete="math">Mark section complete</button>
+    </section>
+
+    <section class="content-section example-section" id="example" data-section="example">
+      
+  <div class="section-head">
+    <p class="eyebrow">05 · Worked example</p>
+    <h2>Eight tokens, four experts, top-2</h2>
+    <p class="section-lede">A routing group has 8 tokens and 4 experts. Using a basic top-2 allocation gives 4 slots per expert.</p>
+  </div>
+      <ol class="worked-steps"><li>First-choice counts are [5, 1, 1, 1], so expert 1 receives one more request than its four slots allow.</li>
+<li>The router admits four expert-1 assignments and marks one as overflow; second choices are considered under remaining capacity and policy rules.</li>
+<li>Accepted tokens and gate weights are packed into fixed expert-capacity buffers and exchanged across devices.</li>
+<li>If mean probabilities and assignment fractions both favor expert 1, their high product increases the auxiliary balance loss.</li></ol>
+      <div class="answer-box"><span>Answer</span><p>Capacity makes the distributed shapes predictable, but one first-choice assignment overflows. Better balance reduces both the penalty and the chance of wasted routes.</p></div>
+      <button class="complete-button" type="button" data-complete="example">Mark section complete</button>
+    </section>
+
+    <section class="content-section split-section" id="implementation" data-section="implementation">
+      <div>
+  <div class="section-head">
+    <p class="eyebrow">06 · Build it</p>
+    <h2>What changes when theory meets code?</h2>
+    <p class="section-lede">These are the checks that keep a correct-looking implementation from becoming a slow or unstable one.</p>
+  </div></div>
+      <ul class="check-list"><li>Choose routing-group size and capacity factor together; global balance can hide a severely overloaded local group.</li>
+<li>Log first-choice and second-choice overflow separately and specify token priority, because admission order changes which examples lose expert computation.</li>
+<li>Fuse permutation and buffer preparation where possible, and measure the two all-to-all exchanges alongside expert kernels.</li>
+<li>Test compiler sharding annotations on realistic shapes; a legal partition can still introduce a costly collective or memory imbalance.</li></ul>
+      <button class="complete-button" type="button" data-complete="implementation">Mark section complete</button>
+    </section>
+
+    <section class="content-section paper-section" id="paper" data-section="paper">
+      
+  <div class="section-head">
+    <p class="eyebrow">07 · Original paper</p>
+    <h2>Read the paper without getting lost</h2>
+    <p class="section-lede">Use three passes. You are not supposed to understand every appendix on the first read.</p>
+  </div>
+      <div class="reading-grid">
+        <article><span>PASS 1</span><h3>Before reading</h3><ul><li>Draw top-2 MoE on one device, then mark which tensors must cross devices when experts are sharded.</li>
+<li>Review all-to-all and the difference between data parallelism and expert parallelism.</li></ul></article>
+        <article><span>PASS 2</span><h3>While reading</h3><ul><li>Trace first-choice admission, second-choice admission, capacity, and overflow in the exact algorithmic order.</li>
+<li>Separate the model contribution from the compiler contribution: routing math and automatic sharding solve different problems.</li>
+<li>Connect every scale claim to communication, utilization, and translation quality rather than parameter count alone.</li></ul></article>
+        <article><span>PASS 3</span><h3>After reading</h3><ul><li>Explain why capacity is both a systems constraint and a modeling tradeoff.</li>
+<li>Sketch the forward and reverse all-to-all path without looking at the paper.</li></ul></article>
+      </div>
+      <div class="paper-cta">
+        <div><p class="eyebrow">PRIMARY SOURCE</p><h3>GShard</h3><p>Lepikhin et al. · 2020 · arXiv:2006.16668</p></div>
+        <div><a class="button button-primary" href="https://arxiv.org/abs/2006.16668" target="_blank" rel="noreferrer">Abstract ↗</a><a class="button button-secondary" href="https://arxiv.org/pdf/2006.16668" target="_blank" rel="noreferrer">PDF ↗</a></div>
+      </div>
+      <button class="complete-button" type="button" data-complete="paper">Mark section complete</button>
+    </section>
+
+    <section class="content-section recall-section" id="recall" data-section="recall">
+      
+  <div class="section-head">
+    <p class="eyebrow">08 · Remember</p>
+    <h2>The small set of ideas worth carrying forward</h2>
+    
+  </div>
+      <div class="memory-grid"><article><span>1</span><p>GShard is two papers in one: top-2 Transformer MoE plus automatic sharding.</p></article>
+<article><span>2</span><p>Capacity regularizes tensor shapes, not just expert popularity.</p></article>
+<article><span>3</span><p>Expert parallelism is dominated by all-to-all movement, not ordinary batch replication.</p></article>
+<article><span>4</span><p>Balanced globally does not guarantee balanced inside every local routing group.</p></article></div>
+      <div class="pitfall-box"><h3>Common traps</h3><ul><li>Assuming every second-choice assignment runs; capacity and routing policy can reject it.</li>
+<li>Treating capacity factor as a harmless quality knob when it changes buffers, padding, and network traffic.</li>
+<li>Confusing expert parallelism, where tokens move to model partitions, with data parallelism, where model replicas process different data.</li>
+<li>Attributing the result only to MoE and overlooking automatic sharding as a core contribution.</li></ul></div>
+      <button class="complete-button" type="button" data-complete="recall">Mark section complete</button>
+    </section>
+
+    <section class="content-section" id="interview" data-section="interview">
+      
+  <div class="section-head">
+    <p class="eyebrow">09 · Interview prep</p>
+    <h2>Questions that reveal real understanding</h2>
+    <p class="section-lede">Say your answer aloud before opening the explanation.</p>
+  </div>
+      <div class="interview-list">
+      <details class="interview-card">
+        <summary><span>Q1</span>Why does GShard impose expert capacity?</summary>
+        <p>It bounds tokens per expert within a group, creating regular tensor shapes and bounded memory and compute. The tradeoff is that assignments can overflow when routing is skewed.</p>
+      </details>
+
+      <details class="interview-card">
+        <summary><span>Q2</span>What does the GShard auxiliary loss encourage?</summary>
+        <p>It discourages an expert from having both high average router probability and high assignment frequency, nudging probability and traffic toward more uniform expert use.</p>
+      </details>
+
+      <details class="interview-card">
+        <summary><span>Q3</span>What is the compiler contribution?</summary>
+        <p>Developers annotate a few tensors as split or replicated; compiler analysis propagates compatible layouts through the graph and inserts required communication instead of requiring a fully hand-written distributed program.</p>
+      </details></div>
+      <button class="complete-button" type="button" data-complete="interview">Mark section complete</button>
+    </section>
+
+    <section class="content-section quiz-section" id="quiz" data-section="quiz">
+      
+  <div class="section-head">
+    <p class="eyebrow">10 · Self-check</p>
+    <h2>Can you retrieve the core ideas?</h2>
+    <p class="section-lede">Retrieval beats rereading. Check each answer and explain why the alternatives fail.</p>
+  </div>
+      <div class="quiz-list">
+      <fieldset class="quiz-card" data-correct="0" data-explanation="Every device may send a different token block to every expert device, which is an all-to-all pattern.">
+        <legend><span>1</span>What collective usually sends routed tokens to expert-owning devices?</legend>
+        <div class="quiz-options">
+          <label><input type="radio" name="quiz-0" value="0"><span>All-to-all</span></label>
+<label><input type="radio" name="quiz-0" value="1"><span>All-reduce</span></label>
+<label><input type="radio" name="quiz-0" value="2"><span>Broadcast</span></label>
+<label><input type="radio" name="quiz-0" value="3"><span>Gather to one device</span></label>
+        </div>
+        <button class="button button-secondary check-answer" type="button">Check answer</button>
+        <p class="quiz-feedback" aria-live="polite"></p>
+      </fieldset>
+
+      <fieldset class="quiz-card" data-correct="0" data-explanation="Extra slots accept more skewed traffic, but they cost memory, padding, and potentially communication or compute.">
+        <legend><span>2</span>Increasing capacity factor usually does what?</legend>
+        <div class="quiz-options">
+          <label><input type="radio" name="quiz-1" value="0"><span>Reduces overflow but enlarges buffers</span></label>
+<label><input type="radio" name="quiz-1" value="1"><span>Removes the router</span></label>
+<label><input type="radio" name="quiz-1" value="2"><span>Reduces total expert count</span></label>
+<label><input type="radio" name="quiz-1" value="3"><span>Guarantees faster training</span></label>
+        </div>
+        <button class="button button-secondary check-answer" type="button">Check answer</button>
+        <p class="quiz-feedback" aria-live="polite"></p>
+      </fieldset>
+
+      <fieldset class="quiz-card" data-correct="0" data-explanation="Routing and capacity are applied to groups, so overload can happen locally even when the full batch looks uniform.">
+        <legend><span>3</span>Why can good global balance still be insufficient?</legend>
+        <div class="quiz-options">
+          <label><input type="radio" name="quiz-2" value="0"><span>A local token group can remain highly skewed</span></label>
+<label><input type="radio" name="quiz-2" value="1"><span>Experts never share devices</span></label>
+<label><input type="radio" name="quiz-2" value="2"><span>Softmax cannot be distributed</span></label>
+<label><input type="radio" name="quiz-2" value="3"><span>Top-2 always chooses identical experts</span></label>
+        </div>
+        <button class="button button-secondary check-answer" type="button">Check answer</button>
+        <p class="quiz-feedback" aria-live="polite"></p>
+      </fieldset></div>
+      <div class="score-box" aria-live="polite"><span>Your score</span><strong id="quiz-score">0 / 3</strong></div>
+      <button class="complete-button" type="button" data-complete="quiz">Mark lesson complete</button>
+    </section>
+
+    <section class="finish-section">
+      <p class="eyebrow">END OF PAPER 14</p>
+      <h2>You now own the map. Revisit the math when you need the terrain.</h2>
+      <div class="finish-actions"><a class="button button-primary" href="#top">Review from top ↑</a><button class="button button-secondary" id="download-notes" type="button">Download memory notes</button></div>
+    </section>
+  </main>
+
+  <aside class="progress-dock" aria-label="Lesson completion">
+    <div><span>Lesson progress</span><strong id="completion-label">0%</strong></div>
+    <div class="completion-track"><span id="completion-bar"></span></div>
+  </aside>
+
+  <footer>
+    <div><span class="brand-mark">P/14</span><p>Independent educational notes. Read the original paper for authoritative details.</p></div>
+    <a href="https://arxiv.org/abs/2006.16668" target="_blank" rel="noreferrer">arXiv:2006.16668 ↗</a>
+  </footer>
+  <script>window.PAPER_META = {"slug":"gshard","shortTitle":"GShard","memoryHooks":["GShard is two papers in one: top-2 Transformer MoE plus automatic sharding.","Capacity regularizes tensor shapes, not just expert popularity.","Expert parallelism is dominated by all-to-all movement, not ordinary batch replication.","Balanced globally does not guarantee balanced inside every local routing group."]};</script>
+  <script src="script.js"></script>
+</body>
+</html>
